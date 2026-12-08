@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { ImageUpload } from './components/ImageUpload'
 import { GridOverlay } from './components/GridOverlay'
 import { ColourPalette } from './components/ColourPalette'
-import { processImage } from './utils/imageProcessing'
+import { Instructions } from './components/Instructions'
+import { quantizeImage, renderPatternSvg, type Numbering, type Pattern } from './utils/imageProcessing'
 import { useLocalStorage } from './hooks/useLocalStorage'
 import './index.css'
 
@@ -12,7 +13,9 @@ export function App() {
   const [gridSize, setGridSize] = useState(20)
   const [maxColors, setMaxColors] = useState(8)
   const [gridVisible, setGridVisible] = useState(true)
-  const [processedUrl, setProcessedUrl] = useState<string | null>(null)
+  const [pattern, setPattern] = useState<Pattern | null>(null)
+  const [numbering, setNumbering] = useLocalStorage<Numbering>('crochet-numbering', 'left-to-right')
+  const [view, setView] = useState<'chart' | 'instructions'>('chart')
   const [palette, setPalette] = useLocalStorage<string[]>('crochet-palette', [])
 
   const cols = gridSize
@@ -21,20 +24,27 @@ export function App() {
     : gridSize
 
   useEffect(() => {
-    if (!imageUrl) { setAspectRatio(null); setProcessedUrl(null); return }
+    if (!imageUrl) { setAspectRatio(null); setPattern(null); return }
     const img = new Image()
     img.onload = () => setAspectRatio(img.naturalWidth / img.naturalHeight)
     img.src = imageUrl
   }, [imageUrl])
 
   useEffect(() => {
-    if (!imageUrl || aspectRatio === null) { setProcessedUrl(null); return }
+    if (!imageUrl || aspectRatio === null) { setPattern(null); return }
     let cancelled = false
-    processImage(imageUrl, cols, rows, maxColors, palette, gridVisible)
-      .then((url) => { if (!cancelled) setProcessedUrl(url) })
+    quantizeImage(imageUrl, cols, rows, maxColors, palette)
+      .then((p) => { if (!cancelled) setPattern(p) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [imageUrl, aspectRatio, cols, rows, maxColors, palette, gridVisible])
+  }, [imageUrl, aspectRatio, cols, rows, maxColors, palette])
+
+  // Rendering is separate from colour matching, so changing the numbering or grid
+  // toggle doesn't re-run k-means (which would shuffle the colours).
+  const processedUrl = useMemo(
+    () => (pattern ? renderPatternSvg(pattern, gridVisible, numbering) : null),
+    [pattern, gridVisible, numbering],
+  )
 
   function savePattern() {
     if (!processedUrl) return
@@ -102,6 +112,23 @@ export function App() {
                 />
                 Show grid
               </label>
+              <label className="field-label numbering-field">
+                <span className="field-label-header">Numbering</span>
+                <select
+                  className="select-input"
+                  value={numbering}
+                  onChange={(e) => setNumbering(e.target.value as Numbering)}
+                  aria-label="How stitches are numbered along each row"
+                >
+                  <option value="left-to-right">Left to right</option>
+                  <option value="back-and-forth">Back and forth tapestry</option>
+                </select>
+              </label>
+              {numbering === 'back-and-forth' && (
+                <p className="field-hint">
+                  Row 1 is the bottom row. Odd rows are worked right to left, even rows left to right; stitch 1 is where each row starts.
+                </p>
+              )}
               {processedUrl && (
                 <button
                   className="btn btn-secondary save-btn"
@@ -119,7 +146,35 @@ export function App() {
 
         <div className="canvas-area">
           {imageUrl ? (
-            <GridOverlay imageUrl={processedUrl ?? imageUrl} />
+            <div className="canvas-stack">
+              {pattern && (
+                <div className="view-tabs" role="tablist" aria-label="Pattern view">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={view === 'chart'}
+                    className={`view-tab${view === 'chart' ? ' view-tab--active' : ''}`}
+                    onClick={() => setView('chart')}
+                  >
+                    Chart
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={view === 'instructions'}
+                    className={`view-tab${view === 'instructions' ? ' view-tab--active' : ''}`}
+                    onClick={() => setView('instructions')}
+                  >
+                    Instructions
+                  </button>
+                </div>
+              )}
+              {view === 'instructions' && pattern ? (
+                <Instructions pattern={pattern} numbering={numbering} />
+              ) : (
+                <GridOverlay imageUrl={processedUrl ?? imageUrl} />
+              )}
+            </div>
           ) : (
             <div className="canvas-placeholder" aria-label="Image preview area">
               <span aria-hidden="true" style={{ fontSize: '3rem' }}>🧶</span>
