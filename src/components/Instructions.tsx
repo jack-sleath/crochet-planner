@@ -1,89 +1,162 @@
-import { useEffect, useMemo, useState } from 'react'
-import { buildInstructions, colourLetters, type Numbering, type Pattern } from '../utils/imageProcessing'
+import { useEffect, useRef, useState } from 'react'
+import type { Pattern } from '../utils/imageProcessing'
+import {
+  formatMetres, instructionsText, introText, rowHeading, runText,
+  type KeyEntry, type WorkRow, type WorkSettings,
+} from '../utils/pattern'
 
 interface Props {
   pattern: Pattern
-  numbering: Numbering
+  work: WorkSettings
+  rows: WorkRow[]
+  colourKey: KeyEntry[]
+  progress: number
+  onProgress: (row: number) => void
+  onToggleNoStitch: (colour: string) => void
 }
 
-export function Instructions({ pattern, numbering }: Props) {
-  const rows = useMemo(() => buildInstructions(pattern, numbering), [pattern, numbering])
-  const letters = useMemo(() => colourLetters(rows), [rows])
-  const [done, setDone] = useState<Set<number>>(new Set())
-  const [copied, setCopied] = useState(false)
+export function Instructions({ pattern, work, rows, colourKey, progress, onProgress, onToggleNoStitch }: Props) {
+  const [copied, setCopied] = useState<'text' | 'md' | null>(null)
+  const currentRef = useRef<HTMLLIElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const letters = new Map(colourKey.map(k => [k.colour, k.letter]))
+  const unit = work.technique === 'c2c' ? 'tiles' : 'sts'
+  const totalMetres = colourKey.reduce((m, k) => m + (k.metres ?? 0), 0)
 
-  // A new pattern or direction means the ticked rows no longer apply
-  useEffect(() => { setDone(new Set()) }, [pattern, numbering])
+  // Bring the current row into view when the list opens
+  useEffect(() => {
+    const row = currentRef.current
+    const box = listRef.current
+    if (!row || !box) return
+    // Scroll only the list, not the page
+    box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - box.clientHeight / 2
+  }, [])
 
-  function toggle(row: number) {
-    setDone(prev => {
-      const next = new Set(prev)
-      if (next.has(row)) next.delete(row)
-      else next.add(row)
-      return next
-    })
-  }
-
-  const direction = (rtl: boolean) => (rtl ? 'right to left' : 'left to right')
-
-  function asText(): string {
-    const key = Array.from(letters, ([hex, l]) => `${l} = ${hex}`).join('\n')
-    const body = rows.map(r =>
-      `Row ${r.row} (${direction(r.rightToLeft)}): ` +
-      r.runs.map(run => `${run.count} ${letters.get(run.colour)}`).join(', '),
-    ).join('\n')
-    return `Colours\n${key}\n\n${pattern.cols} stitches per row, row 1 is the bottom row.\n\n${body}\n`
-  }
-
-  async function copy() {
+  async function copy(markdown: boolean) {
     try {
-      await navigator.clipboard.writeText(asText())
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
+      await navigator.clipboard.writeText(instructionsText(pattern, work, colourKey, rows, markdown))
+      setCopied(markdown ? 'md' : 'text')
+      setTimeout(() => setCopied(null), 1500)
     } catch { /* clipboard blocked; nothing else to do */ }
   }
 
   return (
-    <div className="instructions">
+    <div className="instructions" ref={listRef}>
       <div className="instructions-header">
-        <ul className="instructions-key" aria-label="Colour key">
-          {Array.from(letters, ([hex, l]) => (
-            <li key={hex} className="key-item">
-              <span className="key-swatch" style={{ background: hex }} aria-hidden="true" />
-              <strong>{l}</strong>
-              <span className="key-hex">{hex}</span>
-            </li>
-          ))}
-        </ul>
-        <button type="button" className="btn btn-secondary instructions-copy" onClick={copy}>
-          {copied ? 'Copied' : 'Copy as text'}
-        </button>
+        <p className="instructions-note">{introText(pattern, work)}</p>
+        <div className="instructions-copy">
+          <button type="button" className="btn btn-secondary" onClick={() => copy(false)}>
+            {copied === 'text' ? 'Copied' : 'Copy as text'}
+          </button>
+          <button type="button" className="btn btn-secondary" onClick={() => copy(true)} title="Markdown, for Ravelry and forums">
+            {copied === 'md' ? 'Copied' : 'Copy as Markdown'}
+          </button>
+        </div>
       </div>
-      <p className="instructions-note">
-        {pattern.cols} stitches per row. Row 1 is the bottom row
-        {numbering === 'back-and-forth' ? '; odd rows go right to left, even rows left to right.' : '; every row goes left to right.'}
-        {' '}Tick rows off as you go.
-      </p>
+
+      <table className="key-table" aria-label="Colour key">
+        <thead>
+          <tr><th></th><th>Colour</th><th>Hex</th><th>Amount</th><th title="Leave this colour out of the instructions">No stitch</th></tr>
+        </thead>
+        <tbody>
+          {colourKey.map(k => (
+            <tr key={k.colour} className={k.noStitch ? 'key-row--skip' : ''}>
+              <td><span className="key-swatch" style={{ background: k.colour }} aria-hidden="true" /></td>
+              <td><strong>{k.letter}</strong> <span className="key-symbol">{k.symbol}</span></td>
+              <td className="key-hex">{k.colour}</td>
+              <td className="key-amount">
+                {k.noStitch ? '—' : `${k.stitches} ${unit}`}
+                {k.metres !== null && !k.noStitch && <span className="key-metres"> · ~{formatMetres(k.metres)}</span>}
+              </td>
+              <td>
+                <input
+                  type="checkbox"
+                  checked={k.noStitch}
+                  onChange={() => onToggleNoStitch(k.colour)}
+                  aria-label={`Treat ${k.letter} (${k.colour}) as no stitch`}
+                />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {totalMetres > 0 && (
+        <p className="instructions-note">About {formatMetres(totalMetres)} of yarn in total. Allow 10–15% spare.</p>
+      )}
+
       <ol className="instructions-list">
-        {rows.map(r => (
-          <li key={r.row} className={`instruction-row${done.has(r.row) ? ' instruction-row--done' : ''}`}>
-            <label>
-              <input type="checkbox" checked={done.has(r.row)} onChange={() => toggle(r.row)} />
-              <span className="instruction-row-label">
-                Row {r.row} <span className="instruction-dir" title={direction(r.rightToLeft)}>{r.rightToLeft ? '←' : '→'}</span>
-              </span>
+        {rows.map(r => {
+          const done = r.index < progress
+          const current = r.index === progress
+          return (
+            <li
+              key={r.index}
+              ref={current ? currentRef : undefined}
+              className={`instruction-row${done ? ' instruction-row--done' : ''}${current ? ' instruction-row--current' : ''}`}
+            >
+              <input
+                type="checkbox"
+                checked={done}
+                onChange={() => onProgress(done ? r.index : r.index + 1)}
+                aria-label={`Row ${r.label} done`}
+              />
+              <button type="button" className="instruction-row-label" onClick={() => onProgress(r.index)} title="Make this the current row">
+                Row {r.label} <span className="instruction-dir" title={r.direction}>{r.arrow}</span>
+                {r.side && <span className="instruction-side">{r.side}</span>}
+                <span className="instruction-count">{r.stitches}</span>
+              </button>
               <span className="instruction-runs">
                 {r.runs.map((run, i) => (
-                  <span key={i} className="run">
-                    <span className="key-swatch" style={{ background: run.colour }} aria-hidden="true" />
-                    {run.count} {letters.get(run.colour)}
+                  <span key={i} className={`run${run.skip ? ' run--skip' : ''}`}>
+                    {!run.skip && <span className="key-swatch" style={{ background: run.colour }} aria-hidden="true" />}
+                    {runText(run, letters.get(run.colour)!)}
                   </span>
                 ))}
               </span>
-            </label>
-          </li>
-        ))}
+            </li>
+          )
+        })}
       </ol>
+    </div>
+  )
+}
+
+interface CounterProps {
+  work: WorkSettings
+  rows: WorkRow[]
+  colourKey: KeyEntry[]
+  progress: number
+  onProgress: (row: number) => void
+}
+
+/** Row counter: the current row's instructions with back / next buttons. */
+export function RowCounter({ work, rows, colourKey, progress, onProgress }: CounterProps) {
+  const letters = new Map(colourKey.map(k => [k.colour, k.letter]))
+  const finished = progress >= rows.length
+  const row = rows[Math.min(progress, rows.length - 1)]
+  if (!row) return null
+  return (
+    <div className="row-counter" aria-live="polite">
+      <button type="button" className="counter-btn" onClick={() => onProgress(Math.max(0, progress - 1))} disabled={progress === 0} aria-label="Previous row">◀</button>
+      <div className="counter-body">
+        {finished ? (
+          <strong>All {rows.length} rows done 🎉</strong>
+        ) : (
+          <>
+            <strong>{rowHeading(row, work)}</strong>
+            <span className="counter-of"> · {progress + 1} of {rows.length}</span>
+            <div className="counter-runs">
+              {row.runs.map((run, i) => (
+                <span key={i} className={`run${run.skip ? ' run--skip' : ''}`}>
+                  {!run.skip && <span className="key-swatch" style={{ background: run.colour }} aria-hidden="true" />}
+                  {runText(run, letters.get(run.colour)!)}
+                </span>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+      <button type="button" className="counter-btn" onClick={() => onProgress(Math.min(rows.length, progress + 1))} disabled={finished} aria-label="Next row">▶</button>
     </div>
   )
 }

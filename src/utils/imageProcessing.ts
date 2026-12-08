@@ -1,3 +1,5 @@
+import type { WorkSettings } from './pattern'
+
 type RGB = [number, number, number]
 
 function hexToRgb(hex: string): RGB {
@@ -66,8 +68,6 @@ function kMeans(pixels: RGB[], k: number): RGB[] {
   return centroids
 }
 
-export type Numbering = 'left-to-right' | 'back-and-forth'
-
 /** A colour-matched grid: one hex colour per cell, row-major from the top-left. */
 export interface Pattern {
   cols: number
@@ -118,109 +118,130 @@ export function quantizeImage(
   })
 }
 
-/**
- * Whether a row is worked right to left. Rows are counted from the bottom (row 1 = bottom row of the image). In back-and-forth
- * tapestry, odd rows are worked right to left and even rows left to right.
- */
-export function rowWorksRightToLeft(rowNumber: number, numbering: Numbering): boolean {
-  return numbering === 'back-and-forth' && rowNumber % 2 === 1
+export interface RenderOptions {
+  showGrid: boolean
+  labels: 'numbers' | 'symbols'
+  work: WorkSettings
+  /** Row height relative to stitch width (from the gauge). */
+  cellH: number
+  /** Rows in working order, each with its cells in stitch order. */
+  order: { cells: number[]; label: number }[]
+  symbols: Map<string, string>
+  /** Index of the row being worked (earlier rows are shaded as done), or null for no tracking. */
+  progress: number | null
 }
 
-export function renderPatternSvg(pattern: Pattern, showGrid: boolean, numbering: Numbering): string {
-  const { cols, rows, cells, width, height } = pattern
+function textColour(hex: string): string {
+  const r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16)
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? '#000' : '#fff'
+}
+
+export function renderPatternSvg(pattern: Pattern, o: RenderOptions): string {
+  const { cols, rows, cells, width } = pattern
+  const ch = o.cellH
+  const H = rows * ch
+  const fmt = (n: number) => +n.toFixed(4)
   const parts: string[] = [
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cols} ${rows}" width="${width}" height="${height}" shape-rendering="crispEdges">`,
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${cols} ${fmt(H)}" width="${width}" height="${Math.round(width * H / cols)}" shape-rendering="crispEdges">`,
   ]
 
-  // Pixel colour rects (run-length encoded per row); collect stitch-number labels
-  // on the first and last cell of every run so colour-change boundaries are numbered.
-  const stitchLabels: Array<{ x: number; y: number; n: number }> = []
+  // Pixel colour rects (run-length encoded per row)
   for (let row = 0; row < rows; row++) {
-    const rtl = rowWorksRightToLeft(rows - row, numbering)
-    const stitch = (col: number) => (rtl ? cols - col : col + 1)
     let spanStart = 0
     let spanColor = cells[row * cols]
     for (let col = 1; col <= cols; col++) {
       const hex = col < cols ? cells[row * cols + col] : ''
       if (hex !== spanColor) {
-        const length = col - spanStart
-        parts.push(`<rect x="${spanStart}" y="${row}" width="${length}" height="1" fill="${spanColor}"/>`)
-        stitchLabels.push({ x: spanStart + 0.5, y: row + 0.5, n: stitch(spanStart) })
-        if (length > 1) stitchLabels.push({ x: col - 0.5, y: row + 0.5, n: stitch(col - 1) })
+        parts.push(`<rect x="${spanStart}" y="${fmt(row * ch)}" width="${col - spanStart}" height="${fmt(ch)}" fill="${spanColor}"/>`)
         spanStart = col
         spanColor = hex
       }
     }
   }
 
-  if (showGrid) {
+  // Progress: shade finished rows, outline the current one
+  if (o.progress !== null && o.order.length) {
+    const p = Math.min(o.progress, o.order.length)
+    let shade = ''
+    if (o.work.technique === 'rows') {
+      if (p > 0) shade = `M0,${fmt((rows - p) * ch)}H${cols}V${fmt(H)}H0Z`
+    } else {
+      const fromRight = o.work.corner.endsWith('right')
+      const fromBottom = o.work.corner.startsWith('bottom')
+      for (let y = 0; y < rows; y++) {
+        const dy = fromBottom ? rows - 1 - y : y
+        const n = Math.max(0, Math.min(cols, p - dy))
+        if (!n) continue
+        const x0 = fromRight ? cols - n : 0
+        shade += `M${x0},${fmt(y * ch)}h${n}v${fmt(ch)}h${-n}Z`
+      }
+    }
+    if (shade) parts.push(`<path d="${shade}" fill="rgba(0,0,0,0.5)"/>`)
+    if (p < o.order.length) {
+      let outline = ''
+      for (const i of o.order[p].cells) {
+        outline += `M${i % cols},${fmt(Math.floor(i / cols) * ch)}h1v${fmt(ch)}h-1Z`
+      }
+      if (o.work.technique === 'rows') {
+        const y = Math.floor(o.order[p].cells[0] / cols)
+        outline = `M0,${fmt(y * ch)}h${cols}v${fmt(ch)}h${-cols}Z`
+      }
+      parts.push(`<path d="${outline}" fill="rgba(255,214,10,0.25)" stroke="#ffd60a" stroke-width="0.15" shape-rendering="geometricPrecision"/>`)
+    }
+  }
+
+  if (o.showGrid) {
     // Grid lines — single path covering all cell boundaries
     let d = ''
-    for (let col = 0; col <= cols; col++) d += `M${col},0V${rows}`
-    for (let row = 0; row <= rows; row++) d += `M0,${row}H${cols}`
+    for (let col = 0; col <= cols; col++) d += `M${col},0V${fmt(H)}`
+    for (let row = 0; row <= rows; row++) d += `M0,${fmt(row * ch)}H${cols}`
     parts.push(`<path d="${d}" stroke="rgba(255,255,255,0.65)" stroke-width="0.04" fill="none"/>`)
+  }
 
-    // Edge numbers — grouped to share style attributes
+  if (o.labels === 'symbols') {
+    const size = fmt(0.6 * Math.min(1, ch))
+    parts.push(`<g font-family="'Segoe UI Symbol','Apple Symbols','Noto Sans Symbols 2',system-ui,sans-serif" font-size="${size}" text-anchor="middle" dominant-baseline="central">`)
+    for (let i = 0; i < cells.length; i++) {
+      const sym = o.symbols.get(cells[i])
+      if (!sym) continue
+      parts.push(`<text x="${(i % cols) + 0.5}" y="${fmt((Math.floor(i / cols) + 0.5) * ch)}" fill="${textColour(cells[i])}">${sym}</text>`)
+    }
+    parts.push('</g>')
+  } else if (o.showGrid) {
     parts.push(
-      `<g font-family="system-ui,sans-serif" font-weight="bold" font-size="0.38"` +
+      `<g font-family="system-ui,sans-serif" font-weight="bold" font-size="${fmt(0.38 * Math.min(1, ch * 1.3))}"` +
       ` text-anchor="middle" dominant-baseline="middle"` +
       ` stroke="rgba(0,0,0,0.55)" stroke-width="0.07" paint-order="stroke" fill="rgba(255,255,255,0.95)">`
     )
-    // Top + bottom: column numbers (only meaningful when every row runs the same way)
-    if (numbering === 'left-to-right') {
-      for (let col = 0; col < cols; col++) {
-        const x = col + 0.5
-        const n = col + 1
-        parts.push(`<text x="${x}" y="0.5">${n}</text>`)
-        parts.push(`<text x="${x}" y="${rows - 0.5}">${n}</text>`)
+    const at = (i: number, n: number) =>
+      parts.push(`<text x="${(i % cols) + 0.5}" y="${fmt((Math.floor(i / cols) + 0.5) * ch)}">${n}</text>`)
+    if (o.work.technique === 'c2c') {
+      // Row number on the first tile of each diagonal
+      for (const r of o.order) at(r.cells[0], r.label)
+    } else {
+      // Stitch numbers on the first and last stitch of every colour run, counted from where the row starts
+      for (const r of o.order) {
+        const rc = r.cells
+        for (let k = 0; k < rc.length; k++) {
+          const c = cells[rc[k]]
+          const first = k === 0 || cells[rc[k - 1]] !== c
+          const last = k === rc.length - 1 || cells[rc[k + 1]] !== c
+          if (first || last) at(rc[k], k + o.work.firstStitch)
+        }
       }
-    }
-    // Stitch numbers on cells touching colour changes (plus first/last of each row)
-    for (const { x, y, n } of stitchLabels) {
-      parts.push(`<text x="${x}" y="${y}">${n}</text>`)
+      // Top + bottom stitch numbers when every row runs the same way
+      if (o.work.rowStyle === 'one-direction' && o.order.length) {
+        const rc = o.order[0].cells
+        for (let k = 0; k < rc.length; k++) {
+          const x = rc[k] % cols
+          at(x, k + o.work.firstStitch)
+          at((rows - 1) * cols + x, k + o.work.firstStitch)
+        }
+      }
     }
     parts.push('</g>')
   }
 
   parts.push('</svg>')
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(parts.join(''))}`
-}
-
-export interface InstructionRun { colour: string; count: number }
-export interface InstructionRow { row: number; rightToLeft: boolean; runs: InstructionRun[] }
-
-/** Rows in working order (bottom row first), each as colour runs in the order they are stitched. */
-export function buildInstructions(pattern: Pattern, numbering: Numbering): InstructionRow[] {
-  const { cols, rows, cells } = pattern
-  const out: InstructionRow[] = []
-  for (let rowNumber = 1; rowNumber <= rows; rowNumber++) {
-    const y = rows - rowNumber
-    const rightToLeft = rowWorksRightToLeft(rowNumber, numbering)
-    const runs: InstructionRun[] = []
-    for (let i = 0; i < cols; i++) {
-      const colour = cells[y * cols + (rightToLeft ? cols - 1 - i : i)]
-      const last = runs[runs.length - 1]
-      if (last && last.colour === colour) last.count++
-      else runs.push({ colour, count: 1 })
-    }
-    out.push({ row: rowNumber, rightToLeft, runs })
-  }
-  return out
-}
-
-/** Letters A, B, C… for each colour, in the order they first appear while working. */
-export function colourLetters(instructions: InstructionRow[]): Map<string, string> {
-  const letters = new Map<string, string>()
-  for (const { runs } of instructions) {
-    for (const { colour } of runs) {
-      if (!letters.has(colour)) letters.set(colour, letterFor(letters.size))
-    }
-  }
-  return letters
-}
-
-function letterFor(i: number): string {
-  let s = ''
-  do { s = String.fromCharCode(65 + (i % 26)) + s; i = Math.floor(i / 26) - 1 } while (i >= 0)
-  return s
 }

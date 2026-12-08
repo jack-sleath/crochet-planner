@@ -2,12 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 
 interface Props {
   imageUrl: string
+  /** Zoom resets only when this changes (e.g. a new source image), not on every redraw. */
+  resetKey: string
 }
 
 const MIN_SCALE = 1
 const MAX_SCALE = 12
 
-export function GridOverlay({ imageUrl }: Props) {
+export function GridOverlay({ imageUrl, resetKey }: Props) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const pointers = useRef<Map<number, { x: number; y: number }>>(new Map())
   const pinchStart = useRef<{ dist: number; scale: number; cx: number; cy: number; tx: number; ty: number } | null>(null)
@@ -17,10 +19,10 @@ export function GridOverlay({ imageUrl }: Props) {
   const [tx, setTx] = useState(0)
   const [ty, setTy] = useState(0)
 
-  // Reset when the image source changes
+  // Reset when the source image changes
   useEffect(() => {
     setScale(1); setTx(0); setTy(0)
-  }, [imageUrl])
+  }, [resetKey])
 
   function clampPan(nextScale: number, x: number, y: number) {
     const vp = viewportRef.current
